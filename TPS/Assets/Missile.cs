@@ -4,36 +4,40 @@ public class Missile : MonoBehaviour
 {
     [Header("Missile Settings")]
     public float speed = 20f;                 // 前進速度
-    public float turnSpeedDeg = 360f;         // 1秒あたりの最大旋回角（度）
+    public float turnSpeedDeg = 90f;          // 1秒あたりの最大旋回角（度）- 必中のため高めに設定
     public float hitRadius = 1.5f;            // ヒット判定距離
-    public float lifetime = 12f;              // 安全用の寿命
+    public float lifetime = 15f;              // 安全用の寿命
 
-    [Header("Arc Settings")]
-    public float arcHeight = 3f;              // 弧の最大高さ
-    public float arcFadeDistance = 30f;       // 接近で弧を弱める距離(見た目安定用)
+    [Header("Homing Settings")]
+    public float homingStartDelay = 0.3f;     // 追尾開始遅延
+    public float closeRangeDistance = 8f;     // 近距離判定
+    public float closeRangeTurnSpeed = 180f;  // 近距離での旋回速度
+    public float missTimeout = 2f;            // ターゲット周辺を回る制限時間
+    public float searchRange = 30f;           // 新ターゲット探索範囲
 
     private Enemy target;
-    private Vector3 dir;                      // 現在の進行方向(正規化)
+    private Vector3 moveDirection;            // 現在の移動方向
     private float lifeTimer;
-
-    // 放物線補助
-    private Vector3 startPos;
-    private float initialDistance = 1f;
-    private float prevArcY = 0f;
+    private float homingTimer;
+    private float missTimer;                  // ミス判定タイマー
+    private bool hasReachedCloseRange = false; // 近距離に到達したかのフラグ
 
     public void Initialize(Enemy targetEnemy, Vector3 initialDir)
     {
         target = targetEnemy;
-        dir = initialDir.normalized;
-        startPos = transform.position;
-        lifeTimer = lifetime;
+        moveDirection = initialDir.normalized;
 
+        lifeTimer = lifetime;
+        homingTimer = homingStartDelay;
+        missTimer = 0f;
+        hasReachedCloseRange = false;
+
+        // 必中性のため十分な寿命を設定
         if (target != null)
         {
-            initialDistance = Vector3.Distance(startPos, target.transform.position);
-            // 距離に応じて最低寿命を延長（必中性の担保）
-            float tHit = initialDistance / Mathf.Max(1f, speed);
-            lifetime = Mathf.Max(lifetime, tHit * 3f);
+            float distToTarget = Vector3.Distance(transform.position, target.transform.position);
+            float minLifetime = (distToTarget / speed) * 3f; // 理論到達時間の3倍
+            lifetime = Mathf.Max(lifetime, minLifetime);
             lifeTimer = lifetime;
         }
     }
@@ -42,8 +46,22 @@ public class Missile : MonoBehaviour
     {
         if (target == null || !target.gameObject.activeInHierarchy)
         {
-            Destroy(gameObject);
-            return;
+            // ターゲットがない場合、新しいターゲットを探索
+            SearchForNewTarget();
+            if (target == null)
+            {
+                // 新しいターゲットが見つからない場合は直進
+                Vector3 straightMovement = moveDirection * speed * Time.deltaTime;
+                transform.position += straightMovement;
+                UpdateVisualRotation();
+
+                lifeTimer -= Time.deltaTime;
+                if (lifeTimer <= 0f)
+                {
+                    Destroy(gameObject);
+                }
+                return;
+            }
         }
 
         lifeTimer -= Time.deltaTime;
@@ -53,80 +71,175 @@ public class Missile : MonoBehaviour
             return;
         }
 
-        // 目標方向
+        homingTimer -= Time.deltaTime;
+
+        // 目標への方向と距離
         Vector3 toTarget = target.transform.position - transform.position;
-        float dist = toTarget.magnitude;
-        if (dist < 0.0001f) dist = 0.0001f;
-        Vector3 toDir = toTarget / dist;
+        float distToTarget = toTarget.magnitude;
+        Vector3 targetDir = toTarget.normalized;
 
-        // 角度制限付きで進行方向を回す（ロドリゲスの回転）
-        dir = RotateTowardsLimited(dir, toDir, turnSpeedDeg * Mathf.Deg2Rad * Time.deltaTime);
-
-        // ベース移動
-        Vector3 nextPos = transform.position + dir * speed * Time.deltaTime;
-
-        // 放物線：進捗 0→1 で山→接近で弧を弱めて着弾させる
-        float progress = Mathf.Clamp01(1f - (dist / Mathf.Max(1f, initialDistance)));
-        float arcNow = Mathf.Sin(progress * Mathf.PI) * arcHeight;
-
-        // 接近時は弧を自然に弱める
-        float fade = Mathf.Clamp01(dist / Mathf.Max(1f, arcFadeDistance));
-        arcNow *= fade;
-
-        float deltaArc = arcNow - prevArcY;
-        nextPos.y += deltaArc;
-        prevArcY = arcNow;
-
-        transform.position = nextPos;
-
-        // 見た目の向き（禁止APIを使わず、軸角で回す）
-        Vector3 fwd = transform.forward.normalized;
-        float ang = Mathf.Acos(Mathf.Clamp(Vector3.Dot(fwd, dir), -1f, 1f));
-        if (ang > 1e-3f)
+        // 近距離到達判定
+        if (distToTarget < closeRangeDistance)
         {
-            Vector3 axis = Vector3.Cross(fwd, dir);
-            if (axis.sqrMagnitude > 1e-6f)
+            if (!hasReachedCloseRange)
             {
-                axis.Normalize();
-                transform.rotation = Quaternion.AngleAxis(ang * Mathf.Rad2Deg, axis) * transform.rotation;
+                hasReachedCloseRange = true;
+                missTimer = 0f;
+            }
+            else
+            {
+                missTimer += Time.deltaTime;
+                // 近距離で一定時間経過した場合、ミスと判定して新ターゲット探索
+                if (missTimer > missTimeout)
+                {
+                    SearchForNewTarget();
+                    if (target == null)
+                    {
+                        // 新ターゲットなし、直進モードに移行
+                        Vector3 escapeMovement = moveDirection * speed * Time.deltaTime;
+                        transform.position += escapeMovement;
+                        UpdateVisualRotation();
+                        return;
+                    }
+                    // 新ターゲット発見、リセット
+                    hasReachedCloseRange = false;
+                    missTimer = 0f;
+                }
             }
         }
 
-        // ヒット判定（距離のみ）
-        if (dist <= hitRadius)
+        // 追尾開始後の処理
+        if (homingTimer <= 0f)
+        {
+            // 距離に応じた旋回速度の決定
+            float currentTurnSpeed;
+            if (distToTarget < closeRangeDistance)
+            {
+                // 近距離では高速旋回で確実にヒット
+                currentTurnSpeed = closeRangeTurnSpeed;
+            }
+            else
+            {
+                // 遠距離では通常の旋回速度
+                currentTurnSpeed = turnSpeedDeg;
+            }
+
+            // 現在の移動方向から目標方向への角度差
+            float angleToTarget = Vector3.Angle(moveDirection, targetDir);
+            float maxTurnAngle = currentTurnSpeed * Time.deltaTime;
+
+            // 目標方向に向かって段階的に方向転換
+            if (angleToTarget > maxTurnAngle)
+            {
+                // 制限された角度で回転
+                Vector3 rotationAxis = Vector3.Cross(moveDirection, targetDir);
+                if (rotationAxis.sqrMagnitude > 0.000001f)
+                {
+                    rotationAxis.Normalize();
+                    moveDirection = RotateVector(moveDirection, rotationAxis, maxTurnAngle * Mathf.Deg2Rad);
+                }
+            }
+            else
+            {
+                // 角度差が小さい場合は直接目標方向に向ける
+                moveDirection = targetDir;
+            }
+        }
+
+        // 移動
+        Vector3 finalMovement = moveDirection * speed * Time.deltaTime;
+        transform.position += finalMovement;
+
+        // 見た目の回転更新
+        UpdateVisualRotation();
+
+        // ヒット判定（近距離では範囲を広げる）
+        float currentHitRadius = hasReachedCloseRange ? hitRadius * 1.5f : hitRadius;
+        if (distToTarget <= currentHitRadius)
         {
             target.TakeDamage();
             Destroy(gameObject);
         }
     }
 
-    // current を target 方向へ、maxRad まで回す（一定角速度に近い挙動）
-    private Vector3 RotateTowardsLimited(Vector3 current, Vector3 targetDir, float maxRad)
+    private Vector3 RotateVector(Vector3 vector, Vector3 axis, float angleRadians)
     {
-        float dot = Mathf.Clamp(Vector3.Dot(current, targetDir), -1f, 1f);
-        float angle = Mathf.Acos(dot);
-        if (angle <= maxRad) return targetDir;
+        // ロドリゲスの回転公式
+        float cosAngle = Mathf.Cos(angleRadians);
+        float sinAngle = Mathf.Sin(angleRadians);
 
-        // 回転軸
-        Vector3 axis = Vector3.Cross(current, targetDir);
-        float axisLen = axis.magnitude;
-        if (axisLen < 1e-6f)
+        return vector * cosAngle +
+               Vector3.Cross(axis, vector) * sinAngle +
+               axis * Vector3.Dot(axis, vector) * (1f - cosAngle);
+    }
+
+    private void UpdateVisualRotation()
+    {
+        // 移動方向に向けて見た目を滑らかに回転
+        Vector3 currentForward = transform.forward;
+
+        if (moveDirection.sqrMagnitude > 0.001f)
         {
-            // 同一直線 or 真逆
-            // 真逆のときは任意の直交軸で少し回す
-            axis = Mathf.Abs(current.y) < 0.99f ? Vector3.Cross(current, Vector3.up) : Vector3.Cross(current, Vector3.right);
-            axis.Normalize();
+            float angle = Vector3.Angle(currentForward, moveDirection);
+            if (angle > 0.1f)
+            {
+                Vector3 rotationAxis = Vector3.Cross(currentForward, moveDirection);
+                if (rotationAxis.sqrMagnitude > 0.001f)
+                {
+                    rotationAxis.Normalize();
+                    float visualRotationSpeed = 540f; // 見た目の回転速度（度/秒）
+                    float rotationAngle = Mathf.Min(angle, visualRotationSpeed * Time.deltaTime);
+                    transform.rotation = Quaternion.AngleAxis(rotationAngle, rotationAxis) * transform.rotation;
+                }
+            }
         }
-        else axis /= axisLen;
+    }
 
-        // ロドリゲスの回転公式で current を maxRad だけ回す
-        float c = Mathf.Cos(maxRad);
-        float s = Mathf.Sin(maxRad);
-        Vector3 rotated =
-            current * c +
-            Vector3.Cross(axis, current) * s +
-            axis * Vector3.Dot(axis, current) * (1f - c);
+    private void SearchForNewTarget()
+    {
+        // GameManagerから全ての敵を取得して新しいターゲットを探す
+        GameManager gameManager = FindObjectOfType<GameManager>();
+        if (gameManager == null) return;
 
-        return rotated.normalized;
+        Enemy[] allEnemies = gameManager.GetAllEnemies();
+        if (allEnemies == null) return;
+
+        Enemy bestTarget = null;
+        float bestScore = float.MinValue;
+
+        foreach (Enemy enemy in allEnemies)
+        {
+            if (enemy == null || !enemy.gameObject.activeInHierarchy) continue;
+            if (enemy == target) continue; // 現在のターゲットは除外
+
+            Vector3 toEnemy = enemy.transform.position - transform.position;
+            float distance = toEnemy.magnitude;
+
+            // 範囲内チェック
+            if (distance > searchRange) continue;
+
+            // 前方向への優先度を計算（前方にある敵を優先）
+            float forwardDot = Vector3.Dot(moveDirection, toEnemy.normalized);
+
+            // スコア計算（前方向 + 近距離ボーナス）
+            float score = forwardDot * 2f - (distance / searchRange);
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestTarget = enemy;
+            }
+        }
+
+        if (bestTarget != null)
+        {
+            target = bestTarget;
+            Debug.Log($"Missile switched to new target at distance {Vector3.Distance(transform.position, target.transform.position):F1}");
+        }
+        else
+        {
+            target = null;
+            Debug.Log("Missile: No new target found, going straight");
+        }
     }
 }

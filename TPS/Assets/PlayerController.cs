@@ -166,35 +166,36 @@ public class PlayerController : MonoBehaviour
         if (lockedTargetCount == 0) return;
 
         int count = 8;
-        float radius = 0.6f;              // 発射位置をリング状に少しずらす半径
-        float forwardBias = 0.7f;         // 前方成分（0～1）
-        float radialBias = 0.3f;         // リング成分（0～1）※ forwardBias+radialBias=1 推奨
+        float spawnRadius = 1.2f;         // 発射位置のリング半径（重ならないよう大きめ）
+        float directionSpread = 15f;      // 発射方向の拡散角度（度）
 
         for (int i = 0; i < count; i++)
         {
             Enemy target = lockedTargets[i % lockedTargetCount];
 
-            // プレイヤーのZ軸（forward）を回転軸に 360°を均等割り
+            // プレイヤーのZ軸（forward）を回転軸に 360°を均等割り（横並びリング）
             float angle = (360f / count) * i;
             Quaternion ringRot = Quaternion.AngleAxis(angle, transform.forward);
 
             // リング方向（基準は up をZ軸回りに回す）
-            Vector3 ringDir = (ringRot * transform.up).normalized;
+            Vector3 ringDirection = (ringRot * transform.up).normalized;
 
-            // 発射位置：プレイヤー前方＋リング半径ぶんオフセット
+            // 発射位置：プレイヤー位置＋前方オフセット＋リング配置
             Vector3 spawnPos = transform.position
-                             + transform.forward * 0.5f
-                             + ringDir * radius;
+                             + transform.forward * 1.5f      // 前方に離す
+                             + ringDirection * spawnRadius;   // リング状に配置
 
-            // 初期進行方向：前方を主体に、リング方向でばらけ
-            Vector3 initialDir = (transform.forward * forwardBias + ringDir * radialBias).normalized;
+            // 初期発射方向：前方ベース＋リング方向に少し拡散
+            Vector3 spreadDirection = ringDirection * Mathf.Sin(directionSpread * Mathf.Deg2Rad);
+            Vector3 forwardDirection = transform.forward * Mathf.Cos(directionSpread * Mathf.Deg2Rad);
+            Vector3 initialDir = (forwardDirection + spreadDirection).normalized;
 
             GameObject go = Instantiate(missilePrefab, spawnPos, Quaternion.identity);
             Missile m = go.GetComponent<Missile>();
             m.Initialize(target, initialDir);
         }
 
-        Debug.Log($"Fired {count} missiles (circular around Z-axis) to {lockedTargetCount} target(s).");
+        Debug.Log($"Fired {count} missiles (horizontal ring around Z-axis) to {lockedTargetCount} target(s).");
     }
 
 

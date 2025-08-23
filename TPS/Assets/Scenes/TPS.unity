@@ -285,6 +285,10 @@ PrefabInstance:
     serializedVersion: 3
     m_TransformParent: {fileID: 0}
     m_Modifications:
+    - target: {fileID: 2435625217291479388, guid: 21ad6c7ea2b22f442b87386d2c80b03b, type: 3}
+      propertyPath: missileSpawnPoints.Array.size
+      value: 0
+      objectReference: {fileID: 0}
     - target: {fileID: 3944833696840708561, guid: 21ad6c7ea2b22f442b87386d2c80b03b, type: 3}
       propertyPath: m_LocalPosition.x
       value: 0
